@@ -1,0 +1,54 @@
+{
+	"name": "pi-language-reminder",
+	"version": "0.1.0",
+	"description": "Reminds the model which language to answer in when its reply to the user is near",
+	"author": "William K. Bae",
+	"type": "module",
+	"engines": {
+		"node": ">=22.12.0"
+	},
+	"main": "extensions/pi-language-reminder.ts",
+	"files": [
+		"extensions",
+		"src",
+		"README.md",
+		"LICENSE"
+	],
+	"keywords": [
+		"pi-package",
+		"pi",
+		"pi-extension",
+		"extension",
+		"pi-coding-agent",
+		"language",
+		"classifier"
+	],
+	"license": "MIT",
+	"pi": {
+		"extensions": [
+			"./extensions"
+		]
+	},
+	"scripts": {
+		"typecheck": "tsc --noEmit -p tsconfig.json",
+		"test": "node --test --experimental-strip-types tests/*.test.ts"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": ">=1.10.0",
+		"@earendil-works/pi-tui": ">=1.10.0"
+	},
+	"peerDependenciesMeta": {
+		"@earendil-works/pi-coding-agent": {
+			"optional": true
+		},
+		"@earendil-works/pi-tui": {
+			"optional": true
+		}
+	},
+	"devDependencies": {
+		"@earendil-works/pi-coding-agent": "1.10.0",
+		"@earendil-works/pi-tui": "1.10.0",
+		"@types/node": "^26.3.0",
+		"typescript": "^7.0.2"
+	}
+}
