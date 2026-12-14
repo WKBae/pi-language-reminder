@@ -7,7 +7,7 @@ Long tool runs fill the context with code and tool output in other languages, an
 ## Requirements
 
 - Pi 1.10.0 or newer and Node.js 22.12 or newer.
-- A classifier model available in Pi, such as one from OpenRouter.
+- A classifier model available in Pi. `typesafe/jev-latest` is used unless you choose another.
 
 ## Install
 
@@ -23,7 +23,7 @@ pi -e /path/to/pi-language-reminder/extensions/pi-language-reminder.ts
 
 ## Usage
 
-Reminders are off until you choose a classifier model. Open the settings panel with `/language-reminder:settings` and pick one.
+Reminders are on by default and use the `typesafe/jev-latest` classifier model. Open the settings panel with `/language-reminder:settings` to choose another classifier model or turn reminders off.
 
 The classifier sees the latest user message and the steps taken since it: assistant text, tool calls, tool output, and notifications, each cut to 2,000 characters, and only the last 12 steps. It also sees the last 1,500 characters of the agent's reasoning before its latest tool calls, when the model returns reasoning text. A short status note that ends the turn while background work runs counts as a reply. The question asked after a user message differs from the one asked after tool results or a notification, which asks whether a useful tool call is still open to the agent. Each check is one classifier request, made only for requests that follow a user message, tool results, or a notification on a target model.
 
@@ -35,11 +35,12 @@ The request waits for the classifier for up to 10 seconds, with no retry. A clas
 
 ### Settings panel
 
-`/language-reminder:settings` opens a panel with four rows:
+`/language-reminder:settings` opens a panel with five rows:
 
 | Row | Setting | Values |
 |---|---|---|
-| Classifier model | `classifier_model` | `off` (default) or an available classifier model |
+| Enabled | `enabled` | `on` (default) or `off` |
+| Classifier model | `classifier_model` | An available classifier model; `typesafe/jev-latest` by default |
 | Threshold | `threshold` | A number from 0 up to, but not including, 1; `0.6` by default |
 | Target models | `target_models` | All models (default) or a checklist of available models |
 | Reminder prompt | `reminder_prompt` | Free text, edited in place |
@@ -54,14 +55,16 @@ Settings live in `<agent-dir>/pi-language-reminder.json`. `<agent-dir>` is `PI_C
 
 ```json
 {
-  "classifier_model": "openrouter/typesafe/jev-1.13",
+  "enabled": true,
+  "classifier_model": "typesafe/jev-latest",
   "threshold": 0.6,
   "target_models": "all",
   "reminder_prompt": "When you reply to the user, write the reply in Korean."
 }
 ```
 
-- `classifier_model`: `provider/id` of a classifier model. Leave it out to turn reminders off.
+- `enabled`: `false` turns reminders and classifier checks off.
+- `classifier_model`: `provider/id` of a classifier model.
 - `threshold`: a number from 0 up to, but not including, 1. The reminder is added when the probability is above it.
 - `target_models`: `"all"`, or an array of `provider/id` strings.
 - `reminder_prompt`: the reminder text.

@@ -6,7 +6,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { initTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import piLanguageReminder, { CHECK_ENTRY_TYPE, TargetModelsMenu, ThresholdInput } from "../extensions/pi-language-reminder.ts";
 import { checkedRole, classifierState, isTargetModel, REPLY_QUESTION, USER_MESSAGE_QUESTION, WORK_STEP_QUESTION, withReminder } from "../src/reminder.ts";
-import { ALL_MODELS, DEFAULT_REMINDER_PROMPT, DEFAULT_THRESHOLD, parseSettings, parseThreshold, readSettings, saveSetting, settingsDeps, settingsPath } from "../src/settings.ts";
+import { ALL_MODELS, DEFAULT_CLASSIFIER_MODEL, DEFAULT_REMINDER_PROMPT, DEFAULT_THRESHOLD, parseSettings, parseThreshold, readSettings, saveSetting, settingsDeps, settingsPath } from "../src/settings.ts";
 
 const agentDir = mkdtempSync(join(tmpdir(), "pi-language-reminder-test-"));
 const realDeps = { ...settingsDeps };
@@ -48,16 +48,18 @@ const reasoning = (thinking: string, calls: string[]) => ({ ...assistant("", cal
 describe("settings", () => {
 	it("uses defaults when the file is missing", () => {
 		assert.deepEqual(readSettings(), {
-			settings: { classifierModel: undefined, threshold: DEFAULT_THRESHOLD, reminderPrompt: DEFAULT_REMINDER_PROMPT, targetModels: ALL_MODELS },
+			settings: { enabled: true, classifierModel: DEFAULT_CLASSIFIER_MODEL, threshold: DEFAULT_THRESHOLD, reminderPrompt: DEFAULT_REMINDER_PROMPT, targetModels: ALL_MODELS },
 			source: {},
 		});
 	});
 
 	it("keeps valid keys and reports mistyped and unknown ones", () => {
-		const read = parseSettings(JSON.stringify({ classifier_model: "openrouter/typesafe/jev-1.13", threshold: 2, target_models: ["a/b"], extra: true }));
+		const read = parseSettings(JSON.stringify({ enabled: "no", classifier_model: "openrouter/typesafe/jev-1.13", threshold: 2, target_models: ["a/b"], extra: true }));
+		assert.equal(read.settings.enabled, true);
 		assert.equal(read.settings.classifierModel, "openrouter/typesafe/jev-1.13");
 		assert.equal(read.settings.threshold, DEFAULT_THRESHOLD);
 		assert.deepEqual(read.settings.targetModels, ["a/b"]);
+		assert.match(read.error ?? "", /enabled/);
 		assert.match(read.error ?? "", /threshold/);
 		assert.match(read.error ?? "", /unknown keys extra/);
 	});
@@ -172,7 +174,8 @@ function context(options: { probability?: number; error?: string; midConvo?: boo
 const afterTools = [system, user("고쳐줘"), assistant("", ["read"]), toolResult("ok")];
 
 describe("context_with_system handler", () => {
-	it("does nothing until a classifier is set", async () => {
+	it("does nothing while disabled", async () => {
+		fileText = JSON.stringify({ enabled: false, classifier_model: "openrouter/typesafe/jev-1.13" });
 		const { ctx, calls } = context();
 		const handler = loadExtension();
 		assert.equal(await handler({ messages: afterTools }, ctx), undefined);
@@ -263,6 +266,12 @@ describe("context_with_system handler", () => {
 		ctx.modelRegistry.classify = async () => ({ stopReason: "aborted", answers: {} }) as never;
 		assert.equal(await loadExtension()({ messages: afterTools }, ctx), undefined);
 		assert.deepEqual(notices, []);
+	});
+
+	it("uses the default classifier model when none is set", async () => {
+		const { ctx, notices } = context();
+		assert.equal(await loadExtension()({ messages: afterTools }, ctx), undefined);
+		assert.deepEqual(notices, [`pi-language-reminder: classifier model ${DEFAULT_CLASSIFIER_MODEL} is not available`]);
 	});
 
 	it("reports a classifier model that is not available", async () => {

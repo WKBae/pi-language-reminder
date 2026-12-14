@@ -28,6 +28,8 @@ import { type CheckedRole, checkedRole, classifierState, isTargetModel, REPLY_QU
 import {
 	ALL_MODELS,
 	CLASSIFIER_MODEL_KEY,
+	DEFAULT_CLASSIFIER_MODEL,
+	ENABLED_KEY,
 	DEFAULT_THRESHOLD,
 	parseThreshold,
 	readSettings,
@@ -40,7 +42,6 @@ import {
 } from "../src/settings.ts";
 
 const SETTINGS_COMMAND = "language-reminder:settings";
-const OFF = "off";
 /** The request waits for the classifier, so a slow one is given up on. */
 const CLASSIFIER_TIMEOUT_MS = 10_000;
 
@@ -82,8 +83,8 @@ export default function piLanguageReminder(pi: ExtensionAPI) {
 		if (!after) return;
 		const read = readSettings();
 		if (read.error) reportOnce(ctx, `${settingsPath()}: ${read.error}`);
-		const { classifierModel, threshold, reminderPrompt, targetModels } = read.settings;
-		if (!classifierModel || !isTargetModel(targetModels, ctx.model)) return;
+		const { enabled, classifierModel, threshold, reminderPrompt, targetModels } = read.settings;
+		if (!enabled || !isTargetModel(targetModels, ctx.model)) return;
 		const ref = splitModelRef(classifierModel);
 		const classifier = ctx.modelRegistry.findOfType("classifier", ref.provider, ref.id);
 		if (!classifier) {
@@ -140,6 +141,10 @@ function targetsLabel(targets: Settings["targetModels"]): string {
 	return targets.length === 1 ? targets[0]! : `${targets.length} models`;
 }
 
+function onOff(value: boolean): string {
+	return value ? "on" : "off";
+}
+
 function promptLabel(prompt: string): string {
 	return prompt.replace(/\s+/g, " ").trim();
 }
@@ -148,7 +153,8 @@ function summary(settings: Settings, error: string | undefined): string {
 	return [
 		`pi-language-reminder settings (${settingsPath()})`,
 		...(error ? [`Error: ${error}`] : []),
-		`Classifier model: ${settings.classifierModel ?? OFF}`,
+		`Enabled: ${onOff(settings.enabled)}`,
+		`Classifier model: ${settings.classifierModel}`,
 		`Threshold: ${settings.threshold}`,
 		`Target models: ${settings.targetModels === ALL_MODELS ? ALL_MODELS : settings.targetModels.join(", ") || "none"}`,
 		`Reminder prompt: ${settings.reminderPrompt}`,
@@ -177,16 +183,23 @@ async function openSettingsPanel(ctx: ExtensionCommandContext): Promise<void> {
 			? [{ id: "error", label: "Settings file", currentValue: "invalid", description: fileError }]
 			: [
 					{
+						id: ENABLED_KEY,
+						label: "Enabled",
+						currentValue: onOff(settings.enabled),
+						description: "Off turns reminders and classifier checks off.",
+						values: ["on", "off"],
+					},
+					{
 						id: CLASSIFIER_MODEL_KEY,
 						label: "Classifier model",
-						currentValue: settings.classifierModel ?? OFF,
-						description: "Judges whether the next response is the reply to the user. Off disables reminders.",
+						currentValue: settings.classifierModel,
+						description: `Judges whether the next response is the reply to the user. Default ${DEFAULT_CLASSIFIER_MODEL}.`,
 						submenu: (current, close) =>
 							choiceSubmenu(
 								theme,
 								"Classifier model",
 								"Runs after every user message, tool result, and notification on the target models.",
-								[{ value: OFF, label: "Off" }, ...[...new Set([...classifierRefs, ...(settings.classifierModel ? [settings.classifierModel] : [])])].map((ref) => ({ value: ref, label: ref }))],
+								[...new Set([...classifierRefs, settings.classifierModel])].map((ref) => ({ value: ref, label: ref })),
 								current,
 								close,
 							),
@@ -235,10 +248,12 @@ async function openSettingsPanel(ctx: ExtensionCommandContext): Promise<void> {
 			10,
 			getSettingsListTheme(),
 			(id, value) => {
-				if (id === CLASSIFIER_MODEL_KEY) {
-					const next = value === OFF ? undefined : value;
-					if (save(CLASSIFIER_MODEL_KEY, next)) settings.classifierModel = next;
-					else list.updateValue(id, settings.classifierModel ?? OFF);
+				if (id === ENABLED_KEY) {
+					if (save(ENABLED_KEY, value === "on")) settings.enabled = value === "on";
+					else list.updateValue(id, onOff(settings.enabled));
+				} else if (id === CLASSIFIER_MODEL_KEY) {
+					if (save(CLASSIFIER_MODEL_KEY, value)) settings.classifierModel = value;
+					else list.updateValue(id, settings.classifierModel);
 				}
 			},
 			() => done(undefined),

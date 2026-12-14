@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
+export const ENABLED_KEY = "enabled";
 export const CLASSIFIER_MODEL_KEY = "classifier_model";
 export const THRESHOLD_KEY = "threshold";
 export const REMINDER_PROMPT_KEY = "reminder_prompt";
@@ -11,6 +12,8 @@ export const TARGET_MODELS_KEY = "target_models";
 
 /** `target_models` value that applies the reminder to every model. */
 export const ALL_MODELS = "all";
+
+export const DEFAULT_CLASSIFIER_MODEL = "typesafe/jev-latest";
 
 export const DEFAULT_THRESHOLD = 0.6;
 
@@ -30,6 +33,7 @@ export const DEFAULT_REMINDER_PROMPT =
 /** The settings as written in the file. Every key is optional; an absent key
  *  takes its default. */
 export interface SettingsFile {
+	enabled?: boolean;
 	classifier_model?: string;
 	threshold?: number;
 	reminder_prompt?: string;
@@ -39,8 +43,9 @@ export interface SettingsFile {
 export type SettingKey = keyof SettingsFile;
 
 export interface Settings {
-	/** `provider/id` of the classifier model, or undefined when reminders are off. */
-	classifierModel: string | undefined;
+	enabled: boolean;
+	/** `provider/id` of the classifier model. */
+	classifierModel: string;
 	/** The reminder is added when the reply probability is above this value. */
 	threshold: number;
 	reminderPrompt: string;
@@ -55,7 +60,7 @@ export interface SettingsRead {
 	error?: string;
 }
 
-const KNOWN_KEYS: readonly string[] = [CLASSIFIER_MODEL_KEY, THRESHOLD_KEY, REMINDER_PROMPT_KEY, TARGET_MODELS_KEY];
+const KNOWN_KEYS: readonly string[] = [ENABLED_KEY, CLASSIFIER_MODEL_KEY, THRESHOLD_KEY, REMINDER_PROMPT_KEY, TARGET_MODELS_KEY];
 
 export function settingsPath(): string {
 	return path.join(getAgentDir(), "pi-language-reminder.json");
@@ -68,7 +73,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 /** Parse the settings file text. A mistyped value is reported and its key takes
  *  the default, so the rest of the file still applies. */
 export function parseSettings(raw: string | undefined): SettingsRead {
-	const settings: Settings = { classifierModel: undefined, threshold: DEFAULT_THRESHOLD, reminderPrompt: DEFAULT_REMINDER_PROMPT, targetModels: ALL_MODELS };
+	const settings: Settings = { enabled: true, classifierModel: DEFAULT_CLASSIFIER_MODEL, threshold: DEFAULT_THRESHOLD, reminderPrompt: DEFAULT_REMINDER_PROMPT, targetModels: ALL_MODELS };
 	if (raw === undefined) return { settings, source: {} };
 	let source: unknown;
 	try {
@@ -78,6 +83,9 @@ export function parseSettings(raw: string | undefined): SettingsRead {
 	}
 	if (!isPlainObject(source)) return { settings, source: {}, error: "expected a JSON object" };
 	const errors: string[] = [];
+	const enabled = source[ENABLED_KEY];
+	if (typeof enabled === "boolean") settings.enabled = enabled;
+	else if (enabled !== undefined) errors.push(`expected true or false for ${ENABLED_KEY}`);
 	const classifier = source[CLASSIFIER_MODEL_KEY];
 	if (typeof classifier === "string" && classifier.includes("/")) settings.classifierModel = classifier;
 	else if (classifier !== undefined) errors.push(`expected "provider/id" for ${CLASSIFIER_MODEL_KEY}`);
