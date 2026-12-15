@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { initTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import piLanguageReminder, { CHECK_ENTRY_TYPE, TargetModelsMenu, ThresholdInput } from "../extensions/pi-language-reminder.ts";
-import { checkedRole, classifierState, isTargetModel, REPLY_QUESTION, USER_MESSAGE_QUESTION, WORK_STEP_QUESTION, withReminder } from "../src/reminder.ts";
+import { checkedRole, classifierState, detectLanguage, isTargetModel, REPLY_QUESTION, reminderText, UNDETECTED_LANGUAGE, USER_MESSAGE_QUESTION, WORK_STEP_QUESTION, withReminder } from "../src/reminder.ts";
 import { ALL_MODELS, DEFAULT_CLASSIFIER_MODEL, DEFAULT_REMINDER_PROMPT, DEFAULT_THRESHOLD, parseSettings, parseThreshold, readSettings, saveSetting, settingsDeps, settingsPath } from "../src/settings.ts";
 
 const agentDir = mkdtempSync(join(tmpdir(), "pi-language-reminder-test-"));
@@ -120,6 +120,38 @@ describe("reminder", () => {
 		assert.equal(isTargetModel(ALL_MODELS, undefined), false);
 	});
 
+	it("detects the language of the user's latest messages by script", () => {
+		assert.equal(detectLanguage([user("이제 이어서 진행하세요.")]), "Korean");
+		assert.equal(detectLanguage([user("rebase하세요")]), "Korean");
+		assert.equal(detectLanguage([user("README랑 settings.ts 업데이트하고 typecheck 돌려줘")]), "Korean");
+		assert.equal(detectLanguage([user("pi-claude-bridge에서 steerBlocks가 호출되는 경로를 찾아 주세요")]), "Korean");
+		assert.equal(detectLanguage([user("다음 에러를 봐줘: Cannot read properties of undefined")]), "Korean");
+		assert.equal(detectLanguage([{ role: "user", content: [{ type: "image", data: "", mimeType: "image/png" }, { type: "text", text: "이 화면을 확인하세요" }], timestamp: 1 }]), "Korean");
+		assert.equal(detectLanguage([user("テストを実行してください")]), "Japanese");
+		assert.equal(detectLanguage([user("请运行测试")]), "Chinese");
+		assert.equal(detectLanguage([user("Run the tests, please.")]), undefined);
+		assert.equal(detectLanguage([user("Translate '안녕' into English.")]), undefined);
+		assert.equal(detectLanguage([system]), undefined);
+	});
+
+	it("leaves code, URLs, and paths out of language detection", () => {
+		assert.equal(detectLanguage([user("확인 https://example.com/search?q=language+detection+rules+for+messages")]), "Korean");
+		assert.equal(detectLanguage([user("고쳐 주세요 `const value = readSettingsFromDisk()` /Users/me/project/src/index.ts https://example.com/docs")]), "Korean");
+		assert.equal(detectLanguage([user("확인\n```ts\nexport function parseSettingsFile(text: string) {}\n```")]), "Korean");
+	});
+
+	it("reads older user messages while the latest ones hold too few letters", () => {
+		assert.equal(detectLanguage([user("테스트를 돌려 주세요"), assistant("Done."), user("ok")]), "Korean");
+		assert.equal(detectLanguage([user("Please run the tests"), user("ㅇㅇ")]), undefined);
+		assert.equal(detectLanguage([user("테스트를 돌려 주세요"), user("Now please fix the failing test in the parser")]), undefined);
+	});
+
+	it("fills the language placeholder of the reminder prompt", () => {
+		assert.equal(reminderText(DEFAULT_REMINDER_PROMPT, "Korean"), "When you reply to the user, write the reply in Korean, even if tool output, code, or your own notes are in another language.");
+		assert.equal(reminderText(DEFAULT_REMINDER_PROMPT, undefined), `When you reply to the user, write the reply in ${UNDETECTED_LANGUAGE}, even if tool output, code, or your own notes are in another language.`);
+		assert.equal(reminderText("Reply in Korean.", "Japanese"), "Reply in Korean.");
+	});
+
 	it("appends a system message or a user message", () => {
 		const base = [system, user("hi")];
 		assert.deepEqual(withReminder(base, "Use Korean.", true, 5).at(-1), { role: "system", content: "Use Korean.", timestamp: 5 });
@@ -191,7 +223,7 @@ describe("context_with_system handler", () => {
 		assert.deepEqual(handler.entries, [
 			{
 				customType: CHECK_ENTRY_TYPE,
-				data: { after: "toolResult", classifier_model: "openrouter/typesafe/jev-1.13", stop_reason: "stop", probability: 0.8, threshold: 0.6, reminder: "user", prompt: "Reply in Korean." },
+				data: { after: "toolResult", classifier_model: "openrouter/typesafe/jev-1.13", stop_reason: "stop", probability: 0.8, threshold: 0.6, reminder: "user", language: "Korean", prompt: "Reply in Korean." },
 			},
 		]);
 		assert.equal(calls.length, 1);
@@ -211,6 +243,17 @@ describe("context_with_system handler", () => {
 		assert.equal(result?.messages.length, messages.length + 1);
 	});
 
+	it("records the detected language and sends the filled prompt", async () => {
+		fileText = JSON.stringify({ classifier_model: "openrouter/typesafe/jev-1.13" });
+		const { ctx } = context({ probability: 0.8 });
+		const handler = loadExtension();
+		const result = await handler({ messages: [system, user("테스트를 돌려 주세요")] }, ctx);
+		const prompt = reminderText(DEFAULT_REMINDER_PROMPT, "Korean");
+		assert.deepEqual((handler.entries[0] as { data: { language?: string; prompt?: string } }).data.language, "Korean");
+		assert.deepEqual((handler.entries[0] as { data: { prompt?: string } }).data.prompt, prompt);
+		assert.deepEqual(result?.messages.at(-1), withReminder([], prompt, false, (result?.messages.at(-1) as { timestamp: number }).timestamp)[0]);
+	});
+
 	it("checks the request that follows a notification", async () => {
 		fileText = JSON.stringify({ classifier_model: "openrouter/typesafe/jev-1.13" });
 		const { ctx, calls } = context({ probability: 0.8 });
@@ -227,7 +270,7 @@ describe("context_with_system handler", () => {
 		fileText = JSON.stringify({ classifier_model: "openrouter/typesafe/jev-1.13" });
 		const { ctx } = context({ midConvo: true });
 		const result = await loadExtension()({ messages: afterTools }, ctx);
-		assert.deepEqual(result?.messages.at(-1), { role: "system", content: DEFAULT_REMINDER_PROMPT, timestamp: (result?.messages.at(-1) as { timestamp: number }).timestamp });
+		assert.deepEqual(result?.messages.at(-1), { role: "system", content: reminderText(DEFAULT_REMINDER_PROMPT, "Korean"), timestamp: (result?.messages.at(-1) as { timestamp: number }).timestamp });
 	});
 
 	it("leaves the request alone at or below the threshold", async () => {

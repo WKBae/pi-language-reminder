@@ -70,6 +70,59 @@ function reasoningOf(content: unknown): string {
 		.trim();
 }
 
+/** Replaced in the reminder prompt by the language of the user's messages. */
+export const LANGUAGE_PLACEHOLDER = "{language}";
+/** Takes the placeholder's place when the language is not detected. */
+export const UNDETECTED_LANGUAGE = "the language of the user's most recent message";
+/** User messages read, latest first, when detecting the language. */
+const LANGUAGE_MESSAGES = 3;
+/** Characters read from one user message when detecting the language. */
+const LANGUAGE_TEXT_LIMIT = 4000;
+/** Han, kana, and Hangul characters plus words in other scripts that are
+ *  enough to settle the language. */
+const LANGUAGE_EVIDENCE = 4;
+
+function count(text: string, pattern: RegExp): number {
+	return text.match(pattern)?.length ?? 0;
+}
+
+/** The language of the user's latest messages, told apart by script, or
+ *  undefined when they hold no more Han, kana, or Hangul characters than words
+ *  in other scripts. Code, URLs, and paths are left out, and older messages are
+ *  read while the latest ones hold too little text. */
+export function detectLanguage(messages: readonly unknown[]): "Korean" | "Japanese" | "Chinese" | undefined {
+	const list = messages as readonly MessageLike[];
+	let hangul = 0;
+	let kana = 0;
+	let han = 0;
+	let words = 0;
+	let read = 0;
+	for (let i = list.length - 1; i >= 0 && read < LANGUAGE_MESSAGES; i--) {
+		if (list[i]?.role !== "user") continue;
+		read++;
+		const text = textOf(list[i]?.content)
+			.slice(0, LANGUAGE_TEXT_LIMIT)
+			.replace(/```[\s\S]*?```/g, " ")
+			.replace(/`[^`\n]*`/g, " ")
+			.replace(/https?:\/\/\S+/g, " ")
+			.replace(/(?:[\w.~-]*\/)+[\w.-]*/g, " ");
+		hangul += count(text, /\p{Script=Hangul}/gu);
+		kana += count(text, /[\p{Script=Hiragana}\p{Script=Katakana}]/gu);
+		han += count(text, /\p{Script=Han}/gu);
+		words += count(text.replace(/[\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/gu, " "), /\p{L}+/gu);
+		if (hangul + kana + han + words >= LANGUAGE_EVIDENCE) break;
+	}
+	const cjk = hangul + kana + han;
+	if (cjk === 0 || cjk <= words) return undefined;
+	if (kana > 0) return "Japanese";
+	return hangul >= han ? "Korean" : "Chinese";
+}
+
+/** The reminder prompt with the placeholder filled in. */
+export function reminderText(prompt: string, language: string | undefined): string {
+	return prompt.replaceAll(LANGUAGE_PLACEHOLDER, language ?? UNDETECTED_LANGUAGE);
+}
+
 /** Roles of the messages a request can follow when it is checked: a user
  *  message, finished tool calls, or a notification an extension delivered. */
 export type CheckedRole = "user" | "toolResult" | "custom";

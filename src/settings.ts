@@ -28,7 +28,7 @@ export function parseThreshold(text: string): number | undefined {
 	return isThreshold(value) ? value : undefined;
 }
 export const DEFAULT_REMINDER_PROMPT =
-	"When you reply to the user, write the reply in the language of the user's most recent message, even if tool output, code, or your own notes are in another language.";
+	"When you reply to the user, write the reply in {language}, even if tool output, code, or your own notes are in another language.";
 
 /** The settings as written in the file. Every key is optional; an absent key
  *  takes its default. */

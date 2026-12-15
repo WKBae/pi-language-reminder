@@ -24,7 +24,7 @@ import {
 	type TUI,
 	truncateToWidth,
 } from "@earendil-works/pi-tui";
-import { type CheckedRole, checkedRole, classifierState, isTargetModel, REPLY_QUESTION, replyQuestion, withReminder } from "../src/reminder.ts";
+import { type CheckedRole, checkedRole, classifierState, detectLanguage, isTargetModel, REPLY_QUESTION, reminderText, replyQuestion, withReminder } from "../src/reminder.ts";
 import {
 	ALL_MODELS,
 	CLASSIFIER_MODEL_KEY,
@@ -57,6 +57,8 @@ export interface CheckEntry {
 	threshold: number;
 	/** Role of the reminder message, or null when none was added. */
 	reminder: "system" | "user" | null;
+	/** Language detected from the user's messages when a reminder was added. */
+	language?: string;
 	prompt?: string;
 }
 
@@ -101,6 +103,8 @@ export default function piLanguageReminder(pi: ExtensionAPI) {
 		const probability = result.stopReason === "stop" && answer?.type === "bool" ? answer.probability : undefined;
 		const midConversationSystem = supportsMidConversationSystem(ctx.model);
 		const reminded = probability !== undefined && probability > threshold;
+		const language = reminded ? detectLanguage(event.messages) : undefined;
+		const prompt = reminderText(reminderPrompt, language);
 		const record: CheckEntry = {
 			after,
 			classifier_model: classifierModel,
@@ -109,11 +113,12 @@ export default function piLanguageReminder(pi: ExtensionAPI) {
 			...(probability !== undefined ? { probability } : {}),
 			threshold,
 			reminder: reminded ? (midConversationSystem ? "system" : "user") : null,
-			...(reminded ? { prompt: reminderPrompt } : {}),
+			...(language ? { language } : {}),
+			...(reminded ? { prompt } : {}),
 		};
 		pi.appendEntry(CHECK_ENTRY_TYPE, record);
 		if (!reminded) return;
-		return { messages: withReminder(event.messages, reminderPrompt, midConversationSystem) };
+		return { messages: withReminder(event.messages, prompt, midConversationSystem) };
 	});
 
 	pi.registerCommand(SETTINGS_COMMAND, {
@@ -232,7 +237,7 @@ async function openSettingsPanel(ctx: ExtensionCommandContext): Promise<void> {
 						id: REMINDER_PROMPT_KEY,
 						label: "Reminder prompt",
 						currentValue: promptLabel(settings.reminderPrompt),
-						description: "Text added to the request when a reply to the user is likely. Name a language here to require it.",
+						description: "Text added to the request when a reply to the user is likely. {language} becomes the language detected from your messages.",
 						submenu: (_current, close) =>
 							new PromptEditor(tui, theme, settings.reminderPrompt, (text) => {
 								const value = text.trim();

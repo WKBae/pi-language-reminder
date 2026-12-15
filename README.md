@@ -29,7 +29,7 @@ The classifier sees the latest user message and the steps taken since it: assist
 
 The reminder is added at the end of the request and is not saved in the session. Models that accept system messages in the middle of a conversation get it as a system message. Other models get it as a user message wrapped in `<system-reminder>`, because a later system message would be folded into the system prompt and the provider's prompt cache would miss.
 
-Each check is recorded in the session as a custom entry with `customType` `language-reminder`. The model does not see it. Its `data` holds what the message followed (`after`), the classifier model, the classifier's stop reason and error, the probability, the threshold, the role of the added reminder (`reminder`, `null` when none was added), and the reminder prompt when one was added.
+Each check is recorded in the session as a custom entry with `customType` `language-reminder`. The model does not see it. Its `data` holds what the message followed (`after`), the classifier model, the classifier's stop reason and error, the probability, the threshold, the role of the added reminder (`reminder`, `null` when none was added), and, when one was added, the detected language (`language`, absent when none was detected) and the reminder text as sent (`prompt`).
 
 The request waits for the classifier for up to 10 seconds, with no retry. A classifier error or timeout is shown once per distinct message, and the request is sent without the reminder.
 
@@ -45,7 +45,7 @@ The request waits for the classifier for up to 10 seconds, with no retry. A clas
 | Target models | `target_models` | All models (default) or a checklist of available models |
 | Reminder prompt | `reminder_prompt` | Free text, edited in place |
 
-A change is saved as soon as you make it and applies to the next request in every open session. The default prompt asks the model to reply in the language of the user's most recent message; name a language in the prompt to require that one. While the settings file has a problem, the panel shows `Fix <file> first: <error>` instead of the rows.
+A change is saved as soon as you make it and applies to the next request in every open session. In the reminder prompt, `{language}` is replaced by the language of your latest messages: Korean, Japanese, or Chinese, told apart by the letters you type, with code, URLs, and paths left out. When your messages hold no more of those letters than words in other scripts, such as English, `{language}` becomes "the language of the user's most recent message". Name a language in the prompt instead to always require that one. While the settings file has a problem, the panel shows `Fix <file> first: <error>` instead of the rows.
 
 `/language-reminder:settings show` prints the settings in effect. Outside the TUI, the command prints the same summary; edit the file to change settings.
 
@@ -67,7 +67,7 @@ Settings live in `<agent-dir>/pi-language-reminder.json`. `<agent-dir>` is `PI_C
 - `classifier_model`: `provider/id` of a classifier model.
 - `threshold`: a number from 0 up to, but not including, 1. The reminder is added when the probability is above it.
 - `target_models`: `"all"`, or an array of `provider/id` strings.
-- `reminder_prompt`: the reminder text.
+- `reminder_prompt`: the reminder text. `{language}` is replaced by the detected language.
 
 A key with a value of the wrong type is reported and takes its default.
 
