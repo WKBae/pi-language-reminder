@@ -24,11 +24,24 @@ import {
 	type TUI,
 	truncateToWidth,
 } from "@earendil-works/pi-tui";
-import { type CheckedRole, checkedRole, classifierState, detectLanguage, isTargetModel, REPLY_QUESTION, reminderText, replyQuestion, withReminder } from "../src/reminder.ts";
+import { type Api, getCurrentSystemPrompt, type Model } from "@earendil-works/pi-ai";
+import {
+	type CheckedRole,
+	classifierState,
+	detectLanguage,
+	isTargetModel,
+	type Reminder,
+	REPLY_QUESTION,
+	reminderText,
+	replyQuestion,
+	triggerOf,
+	withReminders,
+} from "../src/reminder.ts";
 import {
 	ALL_MODELS,
 	CLASSIFIER_MODEL_KEY,
 	DEFAULT_CLASSIFIER_MODEL,
+	DEFAULT_REMINDER_PROMPT,
 	ENABLED_KEY,
 	DEFAULT_THRESHOLD,
 	parseThreshold,
@@ -44,12 +57,17 @@ import {
 const SETTINGS_COMMAND = "language-reminder:settings";
 /** The request waits for the classifier, so a slow one is given up on. */
 const CLASSIFIER_TIMEOUT_MS = 10_000;
+/** Failed checks in a row after which checks pause. */
+const FAILURES_BEFORE_PAUSE = 3;
+const PAUSE_MS = 5 * 60_000;
 
 /** `customType` of the session entry recorded for each classifier check. */
 export const CHECK_ENTRY_TYPE = "language-reminder";
 
 export interface CheckEntry {
 	after: CheckedRole;
+	/** Key of the message the request followed; see `messageKey`. */
+	anchor: string;
 	classifier_model: string;
 	stop_reason: "stop" | "error" | "aborted";
 	error?: string;
@@ -62,6 +80,19 @@ export interface CheckEntry {
 	prompt?: string;
 }
 
+/** Reminders recorded on the session branch, by anchor. The first one recorded
+ *  for an anchor wins, so a request sent again gets the same reminder. */
+export function pastReminders(entries: readonly unknown[]): Map<string, Reminder> {
+	const reminders = new Map<string, Reminder>();
+	for (const entry of entries as readonly { type?: unknown; customType?: unknown; data?: Partial<CheckEntry> }[]) {
+		if (entry?.type !== "custom" || entry.customType !== CHECK_ENTRY_TYPE) continue;
+		const { anchor, reminder, prompt } = entry.data ?? {};
+		if (typeof anchor !== "string" || (reminder !== "system" && reminder !== "user") || typeof prompt !== "string") continue;
+		if (!reminders.has(anchor)) reminders.set(anchor, { anchor, role: reminder, prompt });
+	}
+	return reminders;
+}
+
 function supportsMidConversationSystem(model: ExtensionContext["model"]): boolean {
 	return (model?.compat as { supportsMidConvoSystemMessages?: boolean } | undefined)?.supportsMidConvoSystemMessages === true;
 }
@@ -71,54 +102,106 @@ function splitModelRef(ref: string): { provider: string; id: string } {
 	return { provider: ref.slice(0, slash), id: ref.slice(slash + 1) };
 }
 
+type ClassifyResult = Awaited<ReturnType<ExtensionContext["modelRegistry"]["classify"]>>;
+
+/** Classify with one deadline for the whole call, including authentication. */
+async function classifyWithin(
+	ctx: ExtensionContext,
+	classifier: Parameters<ExtensionContext["modelRegistry"]["classify"]>[0],
+	input: Parameters<ExtensionContext["modelRegistry"]["classify"]>[1],
+): Promise<ClassifyResult> {
+	const controller = new AbortController();
+	const abort = () => controller.abort();
+	ctx.signal?.addEventListener("abort", abort, { once: true });
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<ClassifyResult>((resolve) => {
+		timer = setTimeout(() => {
+			controller.abort();
+			resolve({ api: classifier.api, provider: classifier.provider, model: classifier.id, answers: {}, stopReason: "error", errorMessage: `timed out after ${CLASSIFIER_TIMEOUT_MS / 1000}s`, timestamp: Date.now() });
+		}, CLASSIFIER_TIMEOUT_MS);
+	});
+	try {
+		return await Promise.race([ctx.modelRegistry.classify(classifier, input, { signal: controller.signal, maxRetries: 0 }), timeout]);
+	} finally {
+		clearTimeout(timer);
+		ctx.signal?.removeEventListener("abort", abort);
+	}
+}
+
 export default function piLanguageReminder(pi: ExtensionAPI) {
-	/** Errors already shown, so a failing classifier is reported once per message. */
+	/** Warnings already shown; cleared when a check succeeds. */
 	const reported = new Set<string>();
 	const reportOnce = (ctx: ExtensionContext, message: string) => {
 		if (reported.has(message)) return;
 		reported.add(message);
-		if (ctx.hasUI) ctx.ui.notify(`pi-language-reminder: ${message}`, "warning");
+		const text = `pi-language-reminder: ${message}`;
+		if (ctx.hasUI) ctx.ui.notify(text, "warning");
+		else process.stderr.write(`${text}\n`);
 	};
+	let failures = 0;
+	let pausedUntil = 0;
 
 	pi.on("context_with_system", async (event, ctx) => {
-		const after = checkedRole(event.messages);
-		if (!after) return;
 		const read = readSettings();
-		if (read.error) reportOnce(ctx, `${settingsPath()}: ${read.error}`);
+		if (read.error) {
+			reportOnce(ctx, `reminders are off until ${settingsPath()} is fixed: ${read.error}`);
+			return;
+		}
 		const { enabled, classifierModel, threshold, reminderPrompt, targetModels } = read.settings;
 		if (!enabled || !isTargetModel(targetModels, ctx.model)) return;
+		const reminders = pastReminders(ctx.sessionManager.getBranch());
+		const systemRole = supportsMidConversationSystem(ctx.model) && ctx.getSystemPrompt() === getCurrentSystemPrompt(event.messages);
+		const apply = () => {
+			const placed = systemRole ? reminders : new Map([...reminders].map(([anchor, reminder]) => [anchor, { ...reminder, role: "user" as const }]));
+			const messages = withReminders(event.messages, placed);
+			return messages ? { messages } : undefined;
+		};
+		const trigger = triggerOf(event.messages);
+		if (!trigger || reminders.has(trigger.key) || Date.now() < pausedUntil) return apply();
 		const ref = splitModelRef(classifierModel);
 		const classifier = ctx.modelRegistry.findOfType("classifier", ref.provider, ref.id);
 		if (!classifier) {
 			reportOnce(ctx, `classifier model ${classifierModel} is not available`);
-			return;
+			return apply();
 		}
-		const result = await ctx.modelRegistry.classify(
-			classifier,
-			{ state: classifierState(event.messages), questions: { [REPLY_QUESTION]: replyQuestion(after) } },
-			{ signal: ctx.signal, timeoutMs: CLASSIFIER_TIMEOUT_MS, maxRetries: 0 },
-		);
-		if (result.stopReason === "error") reportOnce(ctx, `classifier failed: ${result.errorMessage ?? "unknown error"}`);
+		if (!ctx.modelRegistry.hasConfiguredAuth(classifier as unknown as Model<Api>)) {
+			reportOnce(ctx, `classifier model ${classifierModel} has no configured credentials`);
+			return apply();
+		}
+		const result = await classifyWithin(ctx, classifier, { state: classifierState(event.messages), questions: { [REPLY_QUESTION]: replyQuestion(trigger) } });
+		if (result.usage) pi.appendUsage({ kind: "classifier", provider: classifier.provider, model: classifier.id, usage: result.usage, note: "pi-language-reminder" });
+		if (result.stopReason === "error") {
+			reportOnce(ctx, `classifier failed: ${result.errorMessage ?? "unknown error"}`);
+			if (++failures >= FAILURES_BEFORE_PAUSE) {
+				failures = 0;
+				pausedUntil = Date.now() + PAUSE_MS;
+				reportOnce(ctx, `checks paused for ${PAUSE_MS / 60_000} minutes after ${FAILURES_BEFORE_PAUSE} failures in a row`);
+			}
+		} else if (result.stopReason === "stop") {
+			failures = 0;
+			reported.clear();
+		}
 		const answer = result.answers[REPLY_QUESTION];
 		const probability = result.stopReason === "stop" && answer?.type === "bool" ? answer.probability : undefined;
-		const midConversationSystem = supportsMidConversationSystem(ctx.model);
 		const reminded = probability !== undefined && probability > threshold;
 		const language = reminded ? detectLanguage(event.messages) : undefined;
-		const prompt = reminderText(reminderPrompt, language);
+		const role = systemRole ? "system" : "user";
+		const prompt = reminded ? reminderText(reminderPrompt, language) : undefined;
 		const record: CheckEntry = {
-			after,
+			after: trigger.role,
+			anchor: trigger.key,
 			classifier_model: classifierModel,
 			stop_reason: result.stopReason,
 			...(result.errorMessage ? { error: result.errorMessage } : {}),
 			...(probability !== undefined ? { probability } : {}),
 			threshold,
-			reminder: reminded ? (midConversationSystem ? "system" : "user") : null,
+			reminder: reminded ? role : null,
 			...(language ? { language } : {}),
-			...(reminded ? { prompt } : {}),
+			...(prompt !== undefined ? { prompt } : {}),
 		};
 		pi.appendEntry(CHECK_ENTRY_TYPE, record);
-		if (!reminded) return;
-		return { messages: withReminder(event.messages, prompt, midConversationSystem) };
+		if (prompt !== undefined) reminders.set(trigger.key, { anchor: trigger.key, role, prompt });
+		return apply();
 	});
 
 	pi.registerCommand(SETTINGS_COMMAND, {
@@ -157,7 +240,7 @@ function promptLabel(prompt: string): string {
 function summary(settings: Settings, error: string | undefined): string {
 	return [
 		`pi-language-reminder settings (${settingsPath()})`,
-		...(error ? [`Error: ${error}`] : []),
+		...(error ? [`Error: ${error}`, "Reminders are off until the file is fixed."] : []),
 		`Enabled: ${onOff(settings.enabled)}`,
 		`Classifier model: ${settings.classifierModel}`,
 		`Threshold: ${settings.threshold}`,
@@ -237,12 +320,12 @@ async function openSettingsPanel(ctx: ExtensionCommandContext): Promise<void> {
 						id: REMINDER_PROMPT_KEY,
 						label: "Reminder prompt",
 						currentValue: promptLabel(settings.reminderPrompt),
-						description: "Text added to the request when a reply to the user is likely. {language} becomes the language detected from your messages.",
+						description: "Text added to the request when a reply to the user is likely. {language} becomes the language detected from your messages. Saving an empty prompt restores the default.",
 						submenu: (_current, close) =>
 							new PromptEditor(tui, theme, settings.reminderPrompt, (text) => {
-								const value = text.trim();
-								if (!value || value === settings.reminderPrompt) return close();
-								if (save(REMINDER_PROMPT_KEY, value)) settings.reminderPrompt = value;
+								const value = text.trim() || DEFAULT_REMINDER_PROMPT;
+								if (value === settings.reminderPrompt) return close();
+								if (save(REMINDER_PROMPT_KEY, value === DEFAULT_REMINDER_PROMPT ? undefined : value)) settings.reminderPrompt = value;
 								close(promptLabel(settings.reminderPrompt));
 							}, () => close()),
 					},
@@ -323,6 +406,7 @@ export class TargetModelsMenu implements Component {
 		this.onChange = onChange;
 		this.onClose = onClose;
 		this.refs = [...new Set([...available, ...(targets === ALL_MODELS ? [] : targets)])].sort();
+		this.search.focused = true;
 	}
 
 	private rows(): string[] {
@@ -353,8 +437,9 @@ export class TargetModelsMenu implements Component {
 			const row = rows[this.selectedIndex];
 			if (row) this.toggle(row);
 		} else {
+			const query = this.search.getValue();
 			this.search.handleInput(data);
-			this.selectedIndex = 0;
+			if (this.search.getValue() !== query) this.selectedIndex = 0;
 		}
 	}
 

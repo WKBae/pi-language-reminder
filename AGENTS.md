@@ -2,7 +2,7 @@
 
 ## Project
 
-`pi-language-reminder` is a Pi extension. On each request that follows a user message, tool results, or an extension's notification (a `custom` message), it asks a classifier model whether the next response is the reply to the user, and when the probability is above the threshold it appends a reminder of the reply language to that request through the `context_with_system` hook.
+`pi-language-reminder` is a Pi extension. On each request that follows a user message, tool results, or an extension's notification (a `custom` message), it asks a classifier model whether the next response is the reply to the user, and when the probability is above the threshold it adds a reminder of the reply language to that request through the `context_with_system` hook.
 
 ## Working approach
 
@@ -17,7 +17,7 @@
 
 ## Test safety (non-negotiable)
 
-- Tests must never touch the real `~/.pi/agent`. They replace `settingsDeps` with in-memory stubs that fail with "test isolation violation" for any path other than the settings file under a temporary `PI_CODING_AGENT_DIR`.
+- Tests must never touch the real `~/.pi/agent`. They replace `settingsDeps` with in-memory stubs that throw "test isolation violation" for any path other than `pi-language-reminder.json` under a temporary `PI_CODING_AGENT_DIR`, and the suite fails if any such path was tried. Tests of the real file writer use a directory under that temporary agent directory.
 
 ## Commits
 

@@ -27,6 +27,13 @@ export function parseThreshold(text: string): number | undefined {
 	const value = text.trim() === "" ? Number.NaN : Number(text);
 	return isThreshold(value) ? value : undefined;
 }
+
+/** A `provider/id` model reference: a provider without slashes, then an id
+ *  that may hold more slashes. */
+export function isModelRef(value: unknown): value is string {
+	return typeof value === "string" && /^[^/\s]+\/\S+$/.test(value);
+}
+
 export const DEFAULT_REMINDER_PROMPT =
 	"When you reply to the user, write the reply in {language}, even if tool output, code, or your own notes are in another language.";
 
@@ -87,7 +94,7 @@ export function parseSettings(raw: string | undefined): SettingsRead {
 	if (typeof enabled === "boolean") settings.enabled = enabled;
 	else if (enabled !== undefined) errors.push(`expected true or false for ${ENABLED_KEY}`);
 	const classifier = source[CLASSIFIER_MODEL_KEY];
-	if (typeof classifier === "string" && classifier.includes("/")) settings.classifierModel = classifier;
+	if (isModelRef(classifier)) settings.classifierModel = classifier;
 	else if (classifier !== undefined) errors.push(`expected "provider/id" for ${CLASSIFIER_MODEL_KEY}`);
 	const threshold = source[THRESHOLD_KEY];
 	if (isThreshold(threshold)) settings.threshold = threshold;
@@ -97,7 +104,7 @@ export function parseSettings(raw: string | undefined): SettingsRead {
 	else if (prompt !== undefined) errors.push(`expected a non-empty string for ${REMINDER_PROMPT_KEY}`);
 	const targets = source[TARGET_MODELS_KEY];
 	if (targets === ALL_MODELS) settings.targetModels = ALL_MODELS;
-	else if (Array.isArray(targets) && targets.every((entry) => typeof entry === "string")) settings.targetModels = targets;
+	else if (Array.isArray(targets) && targets.every(isModelRef)) settings.targetModels = targets;
 	else if (targets !== undefined) errors.push(`expected "${ALL_MODELS}" or an array of "provider/id" strings for ${TARGET_MODELS_KEY}`);
 	const unknown = Object.keys(source).filter((key) => !KNOWN_KEYS.includes(key));
 	if (unknown.length) errors.push(`unknown keys ${unknown.join(", ")}`);
