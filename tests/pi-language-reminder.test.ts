@@ -409,6 +409,20 @@ describe("context_with_system handler", () => {
 		assert.equal(calls.length, 0);
 	});
 
+	it("keeps earlier reminders in place without checking when Pi runs without a UI", async () => {
+		fileText = CONFIGURED;
+		const handler = loadExtension();
+		const first = await handler({ messages: [system, user("안녕")] }, context(handler, { probability: 0.8 }).ctx);
+		const later = [system, user("안녕"), assistant("", ["read"]), toolResult("ok")];
+		const { ctx, calls } = context(handler, { probability: 0.8 });
+		ctx.hasUI = false;
+		const second = await handler({ messages: later }, ctx);
+		assert.deepEqual(second?.messages[1], first?.messages[1]);
+		assert.equal(second?.messages.length, later.length);
+		assert.equal(calls.length, 0);
+		assert.equal(checks(handler).length, 1);
+	});
+
 	it("leaves earlier reminders out while disabled", async () => {
 		fileText = CONFIGURED;
 		const handler = loadExtension();
@@ -547,7 +561,7 @@ describe("context_with_system handler", () => {
 	});
 
 	it("writes warnings to stderr without a UI", async (t) => {
-		fileText = JSON.stringify({ classifier_model: "gone/model" });
+		fileText = "{";
 		const handler = loadExtension();
 		const { ctx, notices } = context(handler);
 		ctx.hasUI = false;
@@ -555,7 +569,8 @@ describe("context_with_system handler", () => {
 		t.mock.method(process.stderr, "write", (text: string) => (written.push(text), true));
 		await handler({ messages: afterTools }, ctx);
 		assert.deepEqual(notices, []);
-		assert.deepEqual(written, ["pi-language-reminder: classifier model gone/model is not available\n"]);
+		assert.equal(written.length, 1);
+		assert.match(written[0]!, /^pi-language-reminder: reminders are off until .+ is fixed: /);
 	});
 
 	it("uses the default classifier model when none is set", async () => {

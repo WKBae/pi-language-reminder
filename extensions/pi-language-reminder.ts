@@ -157,7 +157,7 @@ export default function piLanguageReminder(pi: ExtensionAPI) {
 			return messages ? { messages } : undefined;
 		};
 		const trigger = triggerOf(event.messages);
-		if (!trigger || reminders.has(trigger.key) || Date.now() < pausedUntil) return apply();
+		if (!ctx.hasUI || !trigger || reminders.has(trigger.key) || Date.now() < pausedUntil) return apply();
 		const ref = splitModelRef(classifierModel);
 		const classifier = ctx.modelRegistry.findOfType("classifier", ref.provider, ref.id);
 		if (!classifier) {
